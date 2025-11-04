@@ -1,47 +1,40 @@
 import * as anchor from "@coral-xyz/anchor";
-import { Program, AnchorProvider } from "@coral-xyz/anchor";
 import { TokenEscrow } from "../target/types/token_escrow";
 import {
 	ASSOCIATED_TOKEN_PROGRAM_ID,
 	getAssociatedTokenAddressSync,
 	getOrCreateAssociatedTokenAccount,
-	TOKEN_PROGRAM_ID,
 	TOKEN_2022_PROGRAM_ID,
-	NATIVE_MINT,
-	mintTo,
 } from "@solana/spl-token";
-import { Connection, Keypair, PublicKey, LAMPORTS_PER_SOL, clusterApiUrl } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, clusterApiUrl } from "@solana/web3.js";
 import wallet1 from "../../../phantom-wallet/id.json"
+import wallet2 from "../../../phantom-wallet-2/id.json"
 import idl from "../target/idl/token_escrow.json"
-
 
 
 const connection = new Connection(clusterApiUrl("devnet"), "confirmed");
 const escrowInterface = JSON.parse(JSON.stringify(idl));
 
 const tokenMintA = new PublicKey("Gc59RHS7UybGB9NWPKZWyGypQU761vZoEQ1AJjgRXjBP");
+const tokenMintB = new PublicKey("HFK6f8gcUUkQ99YG6ibvJGQY3bpKUFizNBNc1Y93QqPQ");
 
 async function execute() {
 
-	const maker = Keypair.fromSecretKey(Uint8Array.from(wallet1));
-	const taker = Keypair.generate();
-	const provider = new anchor.AnchorProvider(
-		connection,
-		new anchor.Wallet(maker),
-		{ preflightCommitment: "confirmed" }
-	);
 	try {
+
+		const maker = Keypair.fromSecretKey(Uint8Array.from(wallet1));
+		const taker = Keypair.fromSecretKey(Uint8Array.from(wallet2));
+		const provider = new anchor.AnchorProvider(
+			connection,
+			new anchor.Wallet(maker),
+			{ preflightCommitment: "confirmed" })
 
 		console.log(`Maker: ${maker.publicKey.toBase58()}`);
 		console.log(`Taker: ${taker.publicKey.toBase58()}`);
 
-		await provider.connection.requestAirdrop(maker.publicKey, 10 * LAMPORTS_PER_SOL);
-		await provider.connection.requestAirdrop(taker.publicKey, 10 * LAMPORTS_PER_SOL);
-
 		console.log("\n> Using IK as Token A:", tokenMintA.toBase58());
-		console.log("> Using Wrapped SOL as Token B:", NATIVE_MINT.toBase58());
+		console.log("> Using LF as Token B:", tokenMintB.toBase58());
 
-		const tokenMintB = NATIVE_MINT;
 
 		const program = new anchor.Program(
 			escrowInterface,
@@ -60,45 +53,19 @@ async function execute() {
 		)
 		console.log(`Maker ATA A: ${makerAtaA.address.toBase58()}`);
 
-
-		const depositAmount = 10_000_000_000;
-		const receiveAmount = 500_000_000;
-
-		console.log(`Maker ATA A: ${makerAtaA.address.toBase58()}`);
-
-		// Mint tokens to the maker's ATA here so they have enough balance to offer
-
-		// Wait for confirmation/network finality
-		await new Promise(r => setTimeout(r, 2000));
-
-		const wrapAmount = receiveAmount * 2;
-
-		const takerWSolAta = await getOrCreateAssociatedTokenAccount(
-			provider.connection,
+		const takerAtaB = await getOrCreateAssociatedTokenAccount(
+			connection,
 			taker,
-			NATIVE_MINT, // This is WSOL's mint
+			tokenMintB,
 			taker.publicKey,
 			false,
 			"confirmed",
 			undefined,
-			TOKEN_PROGRAM_ID // Original program, not Token-2022!
-		);
+			TOKEN_2022_PROGRAM_ID,
+		)
+		console.log(`Taker ATA B: ${takerAtaB.address.toBase58()}`);
 
-		const { SystemProgram, Transaction, sendAndConfirmTransaction } = require("@solana/web3.js");
-		const { createSyncNativeInstruction } = require("@solana/spl-token");
-
-		const wrapTx = new Transaction().add(
-			SystemProgram.transfer({
-				fromPubkey: taker.publicKey,
-				toPubkey: takerWSolAta.address,
-				lamports: receiveAmount,
-			}),
-			createSyncNativeInstruction(takerWSolAta.address)
-		);
-		await sendAndConfirmTransaction(connection, wrapTx, [taker]);
-		console.log("✅ Taker WSOL ATA funded");
-
-		const escrowSeed = new anchor.BN(6);
+		const escrowSeed = new anchor.BN(Date.now() % (2 ** 53));
 		const [escrowPda] = PublicKey.findProgramAddressSync(
 			[
 				Buffer.from("escrow"),
@@ -108,15 +75,18 @@ async function execute() {
 			program.programId
 		);
 
-		const vault = getAssociatedTokenAddressSync(tokenMintA, escrowPda, true);
+		const vault = getAssociatedTokenAddressSync(tokenMintA, escrowPda, true, TOKEN_2022_PROGRAM_ID);
 
 		console.log(`\n Escrow PDA: ${escrowPda.toBase58()}`);
 
 		console.log(`Vault: ${vault.toBase58()}`);
 
-		const makerAtaB = getAssociatedTokenAddressSync(NATIVE_MINT, maker.publicKey);
+		const depositAmount = 10_000_000_000;
+		const receiveAmount = 5_000_000_000;
 
-		const takerAtaA = getAssociatedTokenAddressSync(tokenMintA, taker.publicKey);
+		const makerAtaB = getAssociatedTokenAddressSync(tokenMintB, maker.publicKey, true, TOKEN_2022_PROGRAM_ID);
+
+		const takerAtaA = getAssociatedTokenAddressSync(tokenMintA, taker.publicKey, true, TOKEN_2022_PROGRAM_ID);
 
 		console.log(`Making offer`);
 
@@ -130,7 +100,7 @@ async function execute() {
 				escrow: escrowPda,
 				vault,
 				associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
-				tokenProgram: TOKEN_PROGRAM_ID,
+				tokenProgram: TOKEN_2022_PROGRAM_ID,
 				systemProgram: anchor.web3.SystemProgram.programId,
 			})
 			.signers([maker])
@@ -157,12 +127,12 @@ async function execute() {
 				mintA: tokenMintA,
 				mintB: tokenMintB,
 				takerAtaA: takerAtaA,
-				takerAtaB: takerWSolAta.address,
+				takerAtaB: takerAtaB.address,
 				makerAtaB: makerAtaB,
 				makerAtaA: makerAtaA.address,
 				escrow: escrowPda,
 				vault,
-				tokenProgram: TOKEN_PROGRAM_ID,
+				tokenProgram: TOKEN_2022_PROGRAM_ID,
 				associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
 				systemProgram: anchor.web3.SystemProgram.programId,
 			})
@@ -173,10 +143,10 @@ async function execute() {
 
 		console.log("\n> Verifying final balances...");
 		const takerBalanceA = await connection.getTokenAccountBalance(takerAtaA);
-		console.log("> Taker DRT Balance:", takerBalanceA.value.uiAmount);
+		console.log("> Taker IK Balance:", takerBalanceA.value.uiAmount);
 
 		const makerBalanceB = await connection.getTokenAccountBalance(makerAtaB);
-		console.log("> Maker wSOL Balance:", makerBalanceB.value.uiAmount, "SOL");
+		console.log("> Maker LF Balance:", makerBalanceB.value.uiAmount);
 
 		console.log("> Escrow execution completed successfully!");
 	} catch (e) {
